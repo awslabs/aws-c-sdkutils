@@ -1319,6 +1319,42 @@ static int s_aws_profile_override_duplicate_merge_test(struct aws_allocator *all
 AWS_TEST_CASE(aws_profile_override_duplicate_merge_test, s_aws_profile_override_duplicate_merge_test);
 
 /*
+ * Sections of different types with the same name stay separate when merged
+ */
+AWS_STATIC_STRING_FROM_LITERAL(
+    s_same_name_sections_config,
+    "[profile foo]\nregion = us-east-1\n"
+    "[sso-session foo]\nsso_region = us-west-2\n"
+    "[services foo]\ns3 =\n endpoint_url = https://localhost\n");
+
+AWS_STATIC_STRING_FROM_LITERAL(s_same_name_sections_credentials, "[foo]\naws_access_key_id = AKID\n");
+
+static int s_aws_profile_merge_same_name_sections_test(struct aws_allocator *allocator, void *ctx) {
+    (void)ctx;
+    struct aws_profile_collection *profile_collection =
+        aws_prepare_merged_profile_test(allocator, s_same_name_sections_config, s_same_name_sections_credentials);
+    ASSERT_NOT_NULL(profile_collection);
+
+    EXPECT_SECTION_COUNT(profile_collection, AWS_PROFILE_SECTION_TYPE_PROFILE, 1);
+    EXPECT_PROPERTY_COUNT(profile_collection, AWS_PROFILE_SECTION_TYPE_PROFILE, "foo", 2);
+    EXPECT_PROPERTY(profile_collection, AWS_PROFILE_SECTION_TYPE_PROFILE, "foo", "region", "us-east-1");
+    EXPECT_PROPERTY(profile_collection, AWS_PROFILE_SECTION_TYPE_PROFILE, "foo", "aws_access_key_id", "AKID");
+
+    EXPECT_SECTION_COUNT(profile_collection, AWS_PROFILE_SECTION_TYPE_SSO_SESSION, 1);
+    EXPECT_PROPERTY_COUNT(profile_collection, AWS_PROFILE_SECTION_TYPE_SSO_SESSION, "foo", 1);
+    EXPECT_PROPERTY(profile_collection, AWS_PROFILE_SECTION_TYPE_SSO_SESSION, "foo", "sso_region", "us-west-2");
+
+    EXPECT_SECTION_COUNT(profile_collection, AWS_PROFILE_SECTION_TYPE_SERVICES, 1);
+    EXPECT_SUB_PROPERTY(
+        profile_collection, AWS_PROFILE_SECTION_TYPE_SERVICES, "foo", "s3", "endpoint_url", "https://localhost");
+
+    aws_profile_collection_release(profile_collection);
+    return 0;
+}
+
+AWS_TEST_CASE(aws_profile_merge_same_name_sections_test, s_aws_profile_merge_same_name_sections_test);
+
+/*
  * Non-default config profiles without prefix are ignored
  */
 

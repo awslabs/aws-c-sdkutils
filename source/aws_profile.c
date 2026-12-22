@@ -724,8 +724,8 @@ static int s_profile_collection_merge(
         struct aws_hash_iter source_iter = aws_hash_iter_begin(&source_collection->sections[i]);
         while (!aws_hash_iter_done(&source_iter)) {
             struct aws_profile *source_profile = (struct aws_profile *)source_iter.element.value;
-            struct aws_profile *dest_profile = (struct aws_profile *)aws_profile_collection_get_profile(
-                dest_collection, (struct aws_string *)source_iter.element.key);
+            struct aws_profile *dest_profile = (struct aws_profile *)aws_profile_collection_get_section(
+                dest_collection, (enum aws_profile_section_type)i, (struct aws_string *)source_iter.element.key);
 
             if (dest_profile == NULL) {
 
