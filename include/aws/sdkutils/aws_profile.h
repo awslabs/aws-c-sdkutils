@@ -48,6 +48,27 @@ enum aws_profile_section_type {
     AWS_PROFILE_SECTION_TYPE_COUNT,
 };
 
+/**
+ * Called once per section by aws_profile_collection_foreach_section.
+ * Return AWS_OP_SUCCESS to continue, or raise an error and return AWS_OP_ERR to stop.
+ */
+typedef int(aws_profile_collection_foreach_section_fn)(const struct aws_profile *section, void *user_data);
+
+/**
+ * Called once per property by aws_profile_foreach_property.
+ * Return AWS_OP_SUCCESS to continue, or raise an error and return AWS_OP_ERR to stop.
+ */
+typedef int(aws_profile_foreach_property_fn)(const struct aws_profile_property *property, void *user_data);
+
+/**
+ * Called once per sub property by aws_profile_property_foreach_sub_property.
+ * Return AWS_OP_SUCCESS to continue, or raise an error and return AWS_OP_ERR to stop.
+ */
+typedef int(aws_profile_property_foreach_sub_property_fn)(
+    const struct aws_string *name,
+    const struct aws_string *value,
+    void *user_data);
+
 AWS_EXTERN_C_BEGIN
 
 /*************************
@@ -137,6 +158,17 @@ size_t aws_profile_collection_get_section_count(
     const enum aws_profile_section_type section_type);
 
 /**
+ * Calls fn for every section of the given type in the collection, in no particular order.
+ * Returns AWS_OP_ERR if an argument is invalid or fn returns AWS_OP_ERR.
+ */
+AWS_SDKUTILS_API
+int aws_profile_collection_foreach_section(
+    const struct aws_profile_collection *profile_collection,
+    enum aws_profile_section_type section_type,
+    aws_profile_collection_foreach_section_fn *fn,
+    void *user_data);
+
+/**
  * Returns a reference to the name of the provided profile
  */
 AWS_SDKUTILS_API
@@ -161,6 +193,16 @@ AWS_SDKUTILS_API
 size_t aws_profile_get_property_count(const struct aws_profile *profile);
 
 /**
+ * Calls fn for every property in the profile, in no particular order.
+ * Returns AWS_OP_ERR if an argument is invalid or fn returns AWS_OP_ERR.
+ */
+AWS_SDKUTILS_API
+int aws_profile_foreach_property(
+    const struct aws_profile *profile,
+    aws_profile_foreach_property_fn *fn,
+    void *user_data);
+
+/**
  * Returns a reference to the property's string value
  */
 AWS_SDKUTILS_API
@@ -183,6 +225,22 @@ const struct aws_string *aws_profile_property_get_sub_property(
  */
 AWS_SDKUTILS_API
 size_t aws_profile_property_get_sub_property_count(const struct aws_profile_property *property);
+
+/**
+ * Returns a reference to the property's name
+ */
+AWS_SDKUTILS_API
+const struct aws_string *aws_profile_property_get_name(const struct aws_profile_property *property);
+
+/**
+ * Calls fn for every sub property of the property, in no particular order.
+ * Returns AWS_OP_ERR if an argument is invalid or fn returns AWS_OP_ERR.
+ */
+AWS_SDKUTILS_API
+int aws_profile_property_foreach_sub_property(
+    const struct aws_profile_property *property,
+    aws_profile_property_foreach_sub_property_fn *fn,
+    void *user_data);
 
 /***********
  * Misc APIs

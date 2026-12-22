@@ -1612,3 +1612,68 @@ const struct aws_string *aws_profile_get_name(const struct aws_profile *profile)
     AWS_PRECONDITION(profile);
     return profile->name;
 }
+
+const struct aws_string *aws_profile_property_get_name(const struct aws_profile_property *property) {
+    AWS_PRECONDITION(property);
+    return property->name;
+}
+
+int aws_profile_collection_foreach_section(
+    const struct aws_profile_collection *profile_collection,
+    enum aws_profile_section_type section_type,
+    aws_profile_collection_foreach_section_fn *fn,
+    void *user_data) {
+
+    if (profile_collection == NULL || fn == NULL || (int)section_type < 0 ||
+        section_type >= AWS_PROFILE_SECTION_TYPE_COUNT) {
+        return aws_raise_error(AWS_ERROR_INVALID_ARGUMENT);
+    }
+
+    for (struct aws_hash_iter iter = aws_hash_iter_begin(&profile_collection->sections[section_type]);
+         !aws_hash_iter_done(&iter);
+         aws_hash_iter_next(&iter)) {
+        if (fn((const struct aws_profile *)iter.element.value, user_data)) {
+            return AWS_OP_ERR;
+        }
+    }
+
+    return AWS_OP_SUCCESS;
+}
+
+int aws_profile_foreach_property(
+    const struct aws_profile *profile,
+    aws_profile_foreach_property_fn *fn,
+    void *user_data) {
+
+    if (profile == NULL || fn == NULL) {
+        return aws_raise_error(AWS_ERROR_INVALID_ARGUMENT);
+    }
+
+    for (struct aws_hash_iter iter = aws_hash_iter_begin(&profile->properties); !aws_hash_iter_done(&iter);
+         aws_hash_iter_next(&iter)) {
+        if (fn((const struct aws_profile_property *)iter.element.value, user_data)) {
+            return AWS_OP_ERR;
+        }
+    }
+
+    return AWS_OP_SUCCESS;
+}
+
+int aws_profile_property_foreach_sub_property(
+    const struct aws_profile_property *property,
+    aws_profile_property_foreach_sub_property_fn *fn,
+    void *user_data) {
+
+    if (property == NULL || fn == NULL) {
+        return aws_raise_error(AWS_ERROR_INVALID_ARGUMENT);
+    }
+
+    for (struct aws_hash_iter iter = aws_hash_iter_begin(&property->sub_properties); !aws_hash_iter_done(&iter);
+         aws_hash_iter_next(&iter)) {
+        if (fn((const struct aws_string *)iter.element.key, (const struct aws_string *)iter.element.value, user_data)) {
+            return AWS_OP_ERR;
+        }
+    }
+
+    return AWS_OP_SUCCESS;
+}
