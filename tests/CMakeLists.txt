@@ -61,6 +61,7 @@ add_test_case(aws_profile_sub_property_blank_line_test)
 add_test_case(aws_profile_basic_duplicate_merge_test)
 add_test_case(aws_profile_mixed_prefix_default_test)
 add_test_case(aws_profile_override_duplicate_merge_test)
+add_test_case(aws_profile_merge_same_name_sections_test)
 add_test_case(aws_profile_no_prefix_nondefault_test)
 add_test_case(aws_profile_prefix_credentials_test)
 
