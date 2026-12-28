@@ -159,7 +159,7 @@ size_t aws_profile_collection_get_section_count(
 
 /**
  * Calls fn for every section of the given type in the collection, in no particular order.
- * Returns AWS_OP_ERR if an argument is invalid or fn returns AWS_OP_ERR.
+ * Returns AWS_OP_ERR if section_type is invalid or fn returns AWS_OP_ERR.
  */
 AWS_SDKUTILS_API
 int aws_profile_collection_foreach_section(
@@ -194,7 +194,7 @@ size_t aws_profile_get_property_count(const struct aws_profile *profile);
 
 /**
  * Calls fn for every property in the profile, in no particular order.
- * Returns AWS_OP_ERR if an argument is invalid or fn returns AWS_OP_ERR.
+ * Returns AWS_OP_ERR if fn returns AWS_OP_ERR.
  */
 AWS_SDKUTILS_API
 int aws_profile_foreach_property(
@@ -234,7 +234,7 @@ const struct aws_string *aws_profile_property_get_name(const struct aws_profile_
 
 /**
  * Calls fn for every sub property of the property, in no particular order.
- * Returns AWS_OP_ERR if an argument is invalid or fn returns AWS_OP_ERR.
+ * Returns AWS_OP_ERR if fn returns AWS_OP_ERR.
  */
 AWS_SDKUTILS_API
 int aws_profile_property_foreach_sub_property(

@@ -1662,19 +1662,8 @@ static int s_aws_profile_foreach_invalid_argument_test(struct aws_allocator *all
     ASSERT_NOT_NULL(profile_collection);
     struct aws_profile_foreach_collector collector = {0};
 
-    ASSERT_FAILS(
-        aws_profile_collection_foreach_section(NULL, AWS_PROFILE_SECTION_TYPE_PROFILE, s_collect_section, &collector));
-    ASSERT_INT_EQUALS(AWS_ERROR_INVALID_ARGUMENT, aws_last_error());
-    ASSERT_FAILS(
-        aws_profile_collection_foreach_section(profile_collection, AWS_PROFILE_SECTION_TYPE_PROFILE, NULL, &collector));
-    ASSERT_INT_EQUALS(AWS_ERROR_INVALID_ARGUMENT, aws_last_error());
     ASSERT_FAILS(aws_profile_collection_foreach_section(
         profile_collection, AWS_PROFILE_SECTION_TYPE_COUNT, s_collect_section, &collector));
-    ASSERT_INT_EQUALS(AWS_ERROR_INVALID_ARGUMENT, aws_last_error());
-
-    ASSERT_FAILS(aws_profile_foreach_property(NULL, s_collect_property, &collector));
-    ASSERT_INT_EQUALS(AWS_ERROR_INVALID_ARGUMENT, aws_last_error());
-    ASSERT_FAILS(aws_profile_property_foreach_sub_property(NULL, s_collect_sub_property, &collector));
     ASSERT_INT_EQUALS(AWS_ERROR_INVALID_ARGUMENT, aws_last_error());
     ASSERT_UINT_EQUALS(0, collector.count);
 

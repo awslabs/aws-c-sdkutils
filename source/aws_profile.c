@@ -1624,8 +1624,9 @@ int aws_profile_collection_foreach_section(
     aws_profile_collection_foreach_section_fn *fn,
     void *user_data) {
 
-    if (profile_collection == NULL || fn == NULL || (int)section_type < 0 ||
-        section_type >= AWS_PROFILE_SECTION_TYPE_COUNT) {
+    AWS_PRECONDITION(profile_collection);
+    AWS_PRECONDITION(fn);
+    if ((int)section_type < 0 || section_type >= AWS_PROFILE_SECTION_TYPE_COUNT) {
         return aws_raise_error(AWS_ERROR_INVALID_ARGUMENT);
     }
 
@@ -1645,9 +1646,8 @@ int aws_profile_foreach_property(
     aws_profile_foreach_property_fn *fn,
     void *user_data) {
 
-    if (profile == NULL || fn == NULL) {
-        return aws_raise_error(AWS_ERROR_INVALID_ARGUMENT);
-    }
+    AWS_PRECONDITION(profile);
+    AWS_PRECONDITION(fn);
 
     for (struct aws_hash_iter iter = aws_hash_iter_begin(&profile->properties); !aws_hash_iter_done(&iter);
          aws_hash_iter_next(&iter)) {
@@ -1664,9 +1664,8 @@ int aws_profile_property_foreach_sub_property(
     aws_profile_property_foreach_sub_property_fn *fn,
     void *user_data) {
 
-    if (property == NULL || fn == NULL) {
-        return aws_raise_error(AWS_ERROR_INVALID_ARGUMENT);
-    }
+    AWS_PRECONDITION(property);
+    AWS_PRECONDITION(fn);
 
     for (struct aws_hash_iter iter = aws_hash_iter_begin(&property->sub_properties); !aws_hash_iter_done(&iter);
          aws_hash_iter_next(&iter)) {
