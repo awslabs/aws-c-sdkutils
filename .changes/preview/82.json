@@ -1,0 +1,5 @@
+{
+  "pr": 82,
+  "type": "fix",
+  "summary": "Fix `aws_profile_collection_new_from_merge` dropping an sso-session or services section, and merging its properties into the profile, when a profile has the same name."
+}
