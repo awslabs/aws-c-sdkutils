@@ -1612,3 +1612,24 @@ const struct aws_string *aws_profile_get_name(const struct aws_profile *profile)
     AWS_PRECONDITION(profile);
     return profile->name;
 }
+
+const struct aws_hash_table *aws_profile_collection_get_sections(
+    const struct aws_profile_collection *profile_collection,
+    enum aws_profile_section_type section_type) {
+    AWS_PRECONDITION(profile_collection);
+    if ((int)section_type < 0 || section_type >= AWS_PROFILE_SECTION_TYPE_COUNT) {
+        aws_raise_error(AWS_ERROR_INVALID_ARGUMENT);
+        return NULL;
+    }
+    return &profile_collection->sections[section_type];
+}
+
+const struct aws_hash_table *aws_profile_get_properties(const struct aws_profile *profile) {
+    AWS_PRECONDITION(profile);
+    return &profile->properties;
+}
+
+const struct aws_hash_table *aws_profile_property_get_sub_properties(const struct aws_profile_property *property) {
+    AWS_PRECONDITION(property);
+    return &property->sub_properties;
+}

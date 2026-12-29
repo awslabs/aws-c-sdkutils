@@ -13,6 +13,7 @@ struct aws_allocator;
 struct aws_string;
 struct aws_byte_buf;
 struct aws_byte_cursor;
+struct aws_hash_table;
 
 /*
  * A set of data types that model the aws profile specification
@@ -137,6 +138,17 @@ size_t aws_profile_collection_get_section_count(
     const enum aws_profile_section_type section_type);
 
 /**
+ * Returns the sections of the given type in the collection.
+ * The table maps the section name (struct aws_string *) to the section (struct aws_profile *).
+ * The collection owns the table, and the pointer is valid for the collection's lifetime.
+ * Returns NULL and raises AWS_ERROR_INVALID_ARGUMENT if section_type is invalid.
+ */
+AWS_SDKUTILS_API
+const struct aws_hash_table *aws_profile_collection_get_sections(
+    const struct aws_profile_collection *profile_collection,
+    enum aws_profile_section_type section_type);
+
+/**
  * Returns a reference to the name of the provided profile
  */
 AWS_SDKUTILS_API
@@ -161,6 +173,14 @@ AWS_SDKUTILS_API
 size_t aws_profile_get_property_count(const struct aws_profile *profile);
 
 /**
+ * Returns the properties in the profile.
+ * The table maps the property name (struct aws_string *) to the property (struct aws_profile_property *).
+ * The profile owns the table, and the pointer is valid for the collection's lifetime.
+ */
+AWS_SDKUTILS_API
+const struct aws_hash_table *aws_profile_get_properties(const struct aws_profile *profile);
+
+/**
  * Returns a reference to the property's string value
  */
 AWS_SDKUTILS_API
@@ -183,6 +203,14 @@ const struct aws_string *aws_profile_property_get_sub_property(
  */
 AWS_SDKUTILS_API
 size_t aws_profile_property_get_sub_property_count(const struct aws_profile_property *property);
+
+/**
+ * Returns the sub properties of the property.
+ * The table maps the sub property name (struct aws_string *) to its value (struct aws_string *).
+ * The property owns the table, and the pointer is valid for the collection's lifetime.
+ */
+AWS_SDKUTILS_API
+const struct aws_hash_table *aws_profile_property_get_sub_properties(const struct aws_profile_property *property);
 
 /***********
  * Misc APIs

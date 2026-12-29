@@ -6,6 +6,7 @@
 #include <aws/testing/aws_test_harness.h>
 
 #include <aws/common/environment.h>
+#include <aws/common/hash_table.h>
 #include <aws/common/string.h>
 #include <aws/sdkutils/aws_profile.h>
 
@@ -1473,3 +1474,131 @@ static int s_profile_environment_test(struct aws_allocator *allocator, void *ctx
 }
 
 AWS_TEST_CASE(profile_environment_test, s_profile_environment_test);
+
+static const void *s_find_in_table(
+    struct aws_allocator *allocator,
+    const struct aws_hash_table *table,
+    const char *key) {
+    struct aws_string *key_str = aws_string_new_from_c_str(allocator, key);
+    struct aws_hash_element *element = NULL;
+    aws_hash_table_find(table, key_str, &element);
+    aws_string_destroy(key_str);
+    return element ? element->value : NULL;
+}
+
+static int s_aws_profile_collection_get_sections_test(struct aws_allocator *allocator, void *ctx) {
+    (void)ctx;
+    struct aws_profile_collection *profile_collection =
+        aws_prepare_profile_test(allocator, s_credentials_sso_session, AWS_PST_CONFIG);
+    ASSERT_NOT_NULL(profile_collection);
+
+    const struct aws_hash_table *profiles =
+        aws_profile_collection_get_sections(profile_collection, AWS_PROFILE_SECTION_TYPE_PROFILE);
+    ASSERT_NOT_NULL(profiles);
+    ASSERT_UINT_EQUALS(2, aws_hash_table_get_entry_count(profiles));
+    ASSERT_NOT_NULL(s_find_in_table(allocator, profiles, "foo"));
+    ASSERT_NOT_NULL(s_find_in_table(allocator, profiles, "bar"));
+    for (struct aws_hash_iter iter = aws_hash_iter_begin(profiles); !aws_hash_iter_done(&iter);
+         aws_hash_iter_next(&iter)) {
+        const struct aws_profile *profile = iter.element.value;
+        ASSERT_TRUE(aws_string_eq(iter.element.key, aws_profile_get_name(profile)));
+    }
+
+    const struct aws_hash_table *sso_sessions =
+        aws_profile_collection_get_sections(profile_collection, AWS_PROFILE_SECTION_TYPE_SSO_SESSION);
+    ASSERT_NOT_NULL(sso_sessions);
+    ASSERT_UINT_EQUALS(1, aws_hash_table_get_entry_count(sso_sessions));
+    ASSERT_NOT_NULL(s_find_in_table(allocator, sso_sessions, "session"));
+
+    const struct aws_hash_table *services =
+        aws_profile_collection_get_sections(profile_collection, AWS_PROFILE_SECTION_TYPE_SERVICES);
+    ASSERT_NOT_NULL(services);
+    ASSERT_UINT_EQUALS(1, aws_hash_table_get_entry_count(services));
+    ASSERT_NOT_NULL(s_find_in_table(allocator, services, "test-service"));
+
+    aws_profile_collection_release(profile_collection);
+    return 0;
+}
+
+AWS_TEST_CASE(aws_profile_collection_get_sections_test, s_aws_profile_collection_get_sections_test);
+
+static int s_aws_profile_get_properties_test(struct aws_allocator *allocator, void *ctx) {
+    (void)ctx;
+    struct aws_profile_collection *profile_collection =
+        aws_prepare_profile_test(allocator, s_credentials_sso_session, AWS_PST_CONFIG);
+    ASSERT_NOT_NULL(profile_collection);
+
+    const struct aws_profile *profile = s_find_in_table(
+        allocator, aws_profile_collection_get_sections(profile_collection, AWS_PROFILE_SECTION_TYPE_PROFILE), "bar");
+    ASSERT_NOT_NULL(profile);
+
+    const struct aws_hash_table *properties = aws_profile_get_properties(profile);
+    ASSERT_NOT_NULL(properties);
+    ASSERT_UINT_EQUALS(2, aws_hash_table_get_entry_count(properties));
+
+    const struct aws_profile_property *name2 = s_find_in_table(allocator, properties, "name2");
+    ASSERT_NOT_NULL(name2);
+    ASSERT_STR_EQUALS("value2", aws_string_c_str(aws_profile_property_get_value(name2)));
+
+    const struct aws_profile_property *services = s_find_in_table(allocator, properties, "services");
+    ASSERT_NOT_NULL(services);
+    ASSERT_STR_EQUALS("test-service", aws_string_c_str(aws_profile_property_get_value(services)));
+
+    aws_profile_collection_release(profile_collection);
+    return 0;
+}
+
+AWS_TEST_CASE(aws_profile_get_properties_test, s_aws_profile_get_properties_test);
+
+AWS_STATIC_STRING_FROM_LITERAL(
+    s_services_sub_properties,
+    "[services test-service]\ns3 =\n endpoint_url = https://localhost\n max_attempts = 3\nregion = us-west-2\n");
+
+static int s_aws_profile_property_get_sub_properties_test(struct aws_allocator *allocator, void *ctx) {
+    (void)ctx;
+    struct aws_profile_collection *profile_collection =
+        aws_prepare_profile_test(allocator, s_services_sub_properties, AWS_PST_CONFIG);
+    ASSERT_NOT_NULL(profile_collection);
+
+    const struct aws_profile *services = s_find_in_table(
+        allocator,
+        aws_profile_collection_get_sections(profile_collection, AWS_PROFILE_SECTION_TYPE_SERVICES),
+        "test-service");
+    ASSERT_NOT_NULL(services);
+    const struct aws_hash_table *properties = aws_profile_get_properties(services);
+
+    const struct aws_profile_property *s3 = s_find_in_table(allocator, properties, "s3");
+    ASSERT_NOT_NULL(s3);
+    const struct aws_hash_table *sub_properties = aws_profile_property_get_sub_properties(s3);
+    ASSERT_NOT_NULL(sub_properties);
+    ASSERT_UINT_EQUALS(2, aws_hash_table_get_entry_count(sub_properties));
+    ASSERT_STR_EQUALS(
+        "https://localhost", aws_string_c_str(s_find_in_table(allocator, sub_properties, "endpoint_url")));
+    ASSERT_STR_EQUALS("3", aws_string_c_str(s_find_in_table(allocator, sub_properties, "max_attempts")));
+
+    const struct aws_profile_property *region = s_find_in_table(allocator, properties, "region");
+    ASSERT_NOT_NULL(region);
+    ASSERT_UINT_EQUALS(0, aws_hash_table_get_entry_count(aws_profile_property_get_sub_properties(region)));
+
+    aws_profile_collection_release(profile_collection);
+    return 0;
+}
+
+AWS_TEST_CASE(aws_profile_property_get_sub_properties_test, s_aws_profile_property_get_sub_properties_test);
+
+static int s_aws_profile_collection_get_sections_invalid_type_test(struct aws_allocator *allocator, void *ctx) {
+    (void)ctx;
+    struct aws_profile_collection *profile_collection =
+        aws_prepare_profile_test(allocator, s_services_sub_properties, AWS_PST_CONFIG);
+    ASSERT_NOT_NULL(profile_collection);
+
+    ASSERT_NULL(aws_profile_collection_get_sections(profile_collection, AWS_PROFILE_SECTION_TYPE_COUNT));
+    ASSERT_INT_EQUALS(AWS_ERROR_INVALID_ARGUMENT, aws_last_error());
+
+    aws_profile_collection_release(profile_collection);
+    return 0;
+}
+
+AWS_TEST_CASE(
+    aws_profile_collection_get_sections_invalid_type_test,
+    s_aws_profile_collection_get_sections_invalid_type_test);
