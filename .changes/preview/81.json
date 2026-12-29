@@ -1,5 +1,5 @@
 {
   "pr": 81,
   "type": "feat",
-  "summary": "Add `aws_profile_collection_foreach_section`, `aws_profile_foreach_property`, `aws_profile_property_foreach_sub_property` and `aws_profile_property_get_name` to list the sections, properties and sub properties of a profile collection."
+  "summary": "Add `aws_profile_collection_get_sections`, `aws_profile_get_properties` and `aws_profile_property_get_sub_properties` to read every section, property and sub property of a profile collection."
 }

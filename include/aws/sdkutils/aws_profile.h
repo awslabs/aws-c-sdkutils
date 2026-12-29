@@ -13,6 +13,7 @@ struct aws_allocator;
 struct aws_string;
 struct aws_byte_buf;
 struct aws_byte_cursor;
+struct aws_hash_table;
 
 /*
  * A set of data types that model the aws profile specification
@@ -47,27 +48,6 @@ enum aws_profile_section_type {
 
     AWS_PROFILE_SECTION_TYPE_COUNT,
 };
-
-/**
- * Called once per section by aws_profile_collection_foreach_section.
- * Return AWS_OP_SUCCESS to continue, or raise an error and return AWS_OP_ERR to stop.
- */
-typedef int(aws_profile_collection_foreach_section_fn)(const struct aws_profile *section, void *user_data);
-
-/**
- * Called once per property by aws_profile_foreach_property.
- * Return AWS_OP_SUCCESS to continue, or raise an error and return AWS_OP_ERR to stop.
- */
-typedef int(aws_profile_foreach_property_fn)(const struct aws_profile_property *property, void *user_data);
-
-/**
- * Called once per sub property by aws_profile_property_foreach_sub_property.
- * Return AWS_OP_SUCCESS to continue, or raise an error and return AWS_OP_ERR to stop.
- */
-typedef int(aws_profile_property_foreach_sub_property_fn)(
-    const struct aws_string *name,
-    const struct aws_string *value,
-    void *user_data);
 
 AWS_EXTERN_C_BEGIN
 
@@ -158,15 +138,15 @@ size_t aws_profile_collection_get_section_count(
     const enum aws_profile_section_type section_type);
 
 /**
- * Calls fn for every section of the given type in the collection, in no particular order.
- * Returns AWS_OP_ERR if section_type is invalid or fn returns AWS_OP_ERR.
+ * Returns the sections of the given type in the collection.
+ * The table maps the section name (struct aws_string *) to the section (struct aws_profile *).
+ * The collection owns the table, and the pointer is valid for the collection's lifetime.
+ * Returns NULL and raises AWS_ERROR_INVALID_ARGUMENT if section_type is invalid.
  */
 AWS_SDKUTILS_API
-int aws_profile_collection_foreach_section(
+const struct aws_hash_table *aws_profile_collection_get_sections(
     const struct aws_profile_collection *profile_collection,
-    enum aws_profile_section_type section_type,
-    aws_profile_collection_foreach_section_fn *fn,
-    void *user_data);
+    enum aws_profile_section_type section_type);
 
 /**
  * Returns a reference to the name of the provided profile
@@ -193,14 +173,12 @@ AWS_SDKUTILS_API
 size_t aws_profile_get_property_count(const struct aws_profile *profile);
 
 /**
- * Calls fn for every property in the profile, in no particular order.
- * Returns AWS_OP_ERR if fn returns AWS_OP_ERR.
+ * Returns the properties in the profile.
+ * The table maps the property name (struct aws_string *) to the property (struct aws_profile_property *).
+ * The profile owns the table, and the pointer is valid for the collection's lifetime.
  */
 AWS_SDKUTILS_API
-int aws_profile_foreach_property(
-    const struct aws_profile *profile,
-    aws_profile_foreach_property_fn *fn,
-    void *user_data);
+const struct aws_hash_table *aws_profile_get_properties(const struct aws_profile *profile);
 
 /**
  * Returns a reference to the property's string value
@@ -227,20 +205,12 @@ AWS_SDKUTILS_API
 size_t aws_profile_property_get_sub_property_count(const struct aws_profile_property *property);
 
 /**
- * Returns a reference to the property's name
+ * Returns the sub properties of the property.
+ * The table maps the sub property name (struct aws_string *) to its value (struct aws_string *).
+ * The property owns the table, and the pointer is valid for the collection's lifetime.
  */
 AWS_SDKUTILS_API
-const struct aws_string *aws_profile_property_get_name(const struct aws_profile_property *property);
-
-/**
- * Calls fn for every sub property of the property, in no particular order.
- * Returns AWS_OP_ERR if fn returns AWS_OP_ERR.
- */
-AWS_SDKUTILS_API
-int aws_profile_property_foreach_sub_property(
-    const struct aws_profile_property *property,
-    aws_profile_property_foreach_sub_property_fn *fn,
-    void *user_data);
+const struct aws_hash_table *aws_profile_property_get_sub_properties(const struct aws_profile_property *property);
 
 /***********
  * Misc APIs
