@@ -92,7 +92,7 @@ enum aws_endpoints_value_type {
     AWS_ENDPOINTS_VALUE_NONE,
     AWS_ENDPOINTS_VALUE_STRING,
     AWS_ENDPOINTS_VALUE_BOOLEAN,
-    AWS_ENDPOINTS_VALUE_OBJECT, /* Generic type returned by some functions. json string under the covers. */
+    AWS_ENDPOINTS_VALUE_OBJECT, /* Generic type returned by some functions. parsed json under the covers. */
     AWS_ENDPOINTS_VALUE_NUMBER,
     AWS_ENDPOINTS_VALUE_ARRAY,
 
@@ -105,7 +105,9 @@ struct aws_endpoints_value {
     union {
         struct aws_owning_cursor owning_cursor_string;
         bool boolean;
-        struct aws_owning_cursor owning_cursor_object;
+        /* Kept in parsed form, since same object is typically pathed through several times.
+         * Can be shared between threads (ex. partitions), so must never be modified. */
+        struct aws_json_value *object;
         double number;
         struct aws_array_list array;
     } v;
@@ -257,8 +259,9 @@ struct aws_partition_info {
     struct aws_allocator *allocator;
     struct aws_byte_cursor name;
 
-    bool is_copy;
-    struct aws_string *info;
+    /* If false, info is borrowed from json owned by partitions config. */
+    bool owns_info;
+    struct aws_json_value *info;
 
     struct aws_endpoints_regex *region_regex;
 };
@@ -270,11 +273,10 @@ struct aws_partition_info {
  * The 2 use cases we need to support is matching region to partition and then
  * iterating over all partitions and matching regex in partition meta to region name.
  * To support both cases we have 2 structures:
- * - base_partitions - list of all partitions. this is a primary owner for partition
- *   meta data
+ * - base_partitions - list of all partitions. meta info points into json_root
  * - region_to_partition_info - mapping from region name to partition. creates
- *   new meta info if region overrides any meta values, otherwise points to
- *   partitions copy of meta info (is_copy flag is true)
+ *   new meta info if region overrides any meta values (owns_info flag is true),
+ *   otherwise points to the same meta info as partition
  */
 struct aws_partitions_config {
     struct aws_allocator *allocator;
@@ -383,7 +385,20 @@ int aws_endpoints_deep_copy_parameter_value(
     const struct aws_endpoints_value *from,
     struct aws_endpoints_value *to);
 
-void aws_endpoints_value_clean_up(struct aws_endpoints_value *aws_endpoints_value);
+/* Slow path of aws_endpoints_value_clean_up. Releases memory owned by the value. */
+void aws_endpoints_value_release_owned(struct aws_endpoints_value *value);
+
+/* Called for every arg of every function during resolution, and most of those do not own any memory. */
+static inline void aws_endpoints_value_clean_up(struct aws_endpoints_value *value) {
+    AWS_PRECONDITION(value);
+
+    if (!value->is_ref && (value->type == AWS_ENDPOINTS_VALUE_STRING || value->type == AWS_ENDPOINTS_VALUE_OBJECT ||
+                           value->type == AWS_ENDPOINTS_VALUE_ARRAY)) {
+        aws_endpoints_value_release_owned(value);
+    }
+
+    AWS_ZERO_STRUCT(*value);
+}
 
 /* Helper to resolve argv. Implemented in rule engine. */
 int aws_endpoints_argv_expect(
@@ -509,14 +524,17 @@ struct aws_endpoints_bdd_engine {
      */
     struct aws_hash_table register_map;
 
-    /* array of all exprs in the program. everything else indexes into this. */
-    struct aws_endpoints_expr expr_ptr[AWS_BDD_MAX_EXPRS];
     uint16_t expr_len;
 
     struct aws_array_list results;
 
     int32_t root_ref;
     struct aws_array_list nodes; /* List of (aws_endpoints_bdd_node) */
+
+    /* array of all exprs in the program. everything else indexes into this.
+     * Only first expr_len elements are initialized. Must be the last member, since engine creation relies on it to skip
+     * zeroing the array. */
+    struct aws_endpoints_expr expr_ptr[AWS_BDD_MAX_EXPRS];
 };
 
 #endif /* AWS_SDKUTILS_ENDPOINTS_RULESET_TYPES_IMPL_H */

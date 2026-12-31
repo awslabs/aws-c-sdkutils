@@ -78,6 +78,11 @@ struct aws_endpoints_scope_value *s_bdd_scope_find_fn(void *scope_impl, struct a
     return ret;
 }
 
+/* Registers are assigned sequentially, and loader guarantees that there are at most AWS_BDD_MAX_REGS of them. */
+static size_t s_num_registers(const struct aws_endpoints_bdd_engine *engine) {
+    return aws_hash_table_get_entry_count(&engine->register_map);
+}
+
 static int s_init_state(
     const struct aws_endpoints_request_context *context,
     struct aws_endpoints_bdd_engine *engine,
@@ -85,6 +90,10 @@ static int s_init_state(
     AWS_PRECONDITION(context);
     AWS_PRECONDITION(engine);
     AWS_PRECONDITION(state);
+
+    /* Values are sized for the largest supported ruleset, so only init the ones used by the current ruleset. */
+    AWS_ZERO_STRUCT(state->scope);
+    memset(state->scope_impl.values, 0, s_num_registers(engine) * sizeof(state->scope_impl.values[0]));
 
     state->scope.partitions = engine->partitions_config;
     state->scope.scope_impl = &state->scope_impl;
@@ -190,9 +199,39 @@ on_error:
 static void s_state_clean_up(struct aws_endpoints_bdd_engine_state *state) {
     AWS_PRECONDITION(state);
 
-    for (size_t i = 0; i < AWS_BDD_MAX_REGS; ++i) {
+    const size_t num_registers = s_num_registers(state->engine);
+    for (size_t i = 0; i < num_registers; ++i) {
         aws_endpoints_value_clean_up(&state->scope_impl.values[i].value);
     }
+}
+
+/* Resolve string expr directly into buffer, to avoid creating intermediate strings for templates. */
+static int s_resolve_string_to_buf(
+    struct aws_allocator *allocator,
+    uint16_t expr_ref,
+    struct aws_endpoints_resolution_scope *scope,
+    struct aws_byte_buf *out_buf) {
+
+    struct aws_endpoints_expr *expr = NULL;
+    if (aws_array_list_get_at_ptr(&scope->expr_index, (void **)&expr, expr_ref)) {
+        return aws_raise_error(AWS_ERROR_SDKUTILS_ENDPOINTS_RESOLVE_FAILED);
+    }
+
+    if (expr->type == AWS_ENDPOINTS_EXPR_TEMPLATE_STRING) {
+        struct resolve_template_callback_data data = {.allocator = allocator, .scope = scope};
+        return aws_byte_buf_init_from_resolved_templated_string(
+            allocator, out_buf, expr->e.string, aws_endpoints_resolve_template, &data, false);
+    }
+
+    int result = AWS_OP_SUCCESS;
+    struct aws_endpoints_value val = {0};
+    if (aws_endpoints_resolve_expr(allocator, expr_ref, scope, &val) || val.type != AWS_ENDPOINTS_VALUE_STRING ||
+        aws_byte_buf_init_copy_from_cursor(out_buf, allocator, val.v.owning_cursor_string.cur)) {
+        result = aws_raise_error(AWS_ERROR_SDKUTILS_ENDPOINTS_RESOLVE_FAILED);
+    }
+
+    aws_endpoints_value_clean_up(&val);
+    return result;
 }
 
 static const int32_t s_result_bound = 100000000;
@@ -204,7 +243,6 @@ int aws_endpoints_bdd_engine_resolve(
 
     int result = AWS_OP_SUCCESS;
     struct aws_endpoints_bdd_engine_state state;
-    AWS_ZERO_STRUCT(state);
     if (s_init_state(context, engine, &state)) {
         result = AWS_OP_ERR;
         goto on_done;
@@ -267,18 +305,13 @@ int aws_endpoints_bdd_engine_resolve(
         struct aws_endpoints_resolved_endpoint *endpoint = aws_endpoints_resolved_endpoint_new(engine->allocator);
         endpoint->type = AWS_ENDPOINTS_RESOLVED_ENDPOINT;
 
-        struct aws_endpoints_value val;
-        if (aws_endpoints_resolve_expr(engine->allocator, eval_result.data.endpoint.url_expr_ref, &state.scope, &val) ||
-            val.type != AWS_ENDPOINTS_VALUE_STRING ||
-            aws_byte_buf_init_copy_from_cursor(
-                &endpoint->r.endpoint.url, engine->allocator, val.v.owning_cursor_string.cur)) {
+        if (s_resolve_string_to_buf(
+                engine->allocator, eval_result.data.endpoint.url_expr_ref, &state.scope, &endpoint->r.endpoint.url)) {
             AWS_LOGF_ERROR(AWS_LS_SDKUTILS_ENDPOINTS_RESOLVE, "Failed to resolve templated url.");
             result = AWS_OP_ERR;
             aws_endpoints_resolved_endpoint_release(endpoint);
             goto on_done;
         }
-
-        aws_endpoints_value_clean_up(&val);
 
         struct resolve_template_callback_data data = {.allocator = engine->allocator, .scope = &state.scope};
 

@@ -24,6 +24,36 @@ enum bdd_opcode {
     BDD_OP_RESULT_ERROR = 0x21,
 };
 
+/*
+ * Inline replacements for aws_byte_cursor_read_u8/le16. Loading is dominated by these small reads, and the versions in
+ * aws-c-common are considerably slower, because they are out-of-line and mask every read against speculative execution.
+ *
+ * Skipping the masking is fine here: bytecode is required to come from a trusted source, reads are of small fixed size,
+ * and in well-formed bytecode they are always followed by the nodes section, so there is nothing sensitive to
+ * speculatively read into. Regular bounds checks still apply. Do not copy these for parsing untrusted data.
+ *
+ * On failure cursor and output are left unchanged.
+ */
+static inline bool s_read_u8(struct aws_byte_cursor *cursor, uint8_t *out) {
+    if (cursor->len < 1) {
+        return false;
+    }
+    *out = cursor->ptr[0];
+    cursor->ptr += 1;
+    cursor->len -= 1;
+    return true;
+}
+
+static inline bool s_read_le16(struct aws_byte_cursor *cursor, uint16_t *out) {
+    if (cursor->len < 2) {
+        return false;
+    }
+    *out = (uint16_t)(cursor->ptr[0] | (cursor->ptr[1] << 8));
+    cursor->ptr += 2;
+    cursor->len -= 2;
+    return true;
+}
+
 /* Forward declaration */
 static void s_endpoints_bdd_engine_destroy(void *data);
 
@@ -72,7 +102,7 @@ static int s_load_string_table(struct aws_byte_cursor *cursor, struct aws_byte_c
 
 static int s_read_string_ref(struct aws_byte_cursor *cursor, struct aws_byte_cursor blob, struct aws_byte_cursor *out) {
     uint16_t offset, length;
-    if (!aws_byte_cursor_read_le16(cursor, &offset) || !aws_byte_cursor_read_le16(cursor, &length)) {
+    if (!s_read_le16(cursor, &offset) || !s_read_le16(cursor, &length)) {
         return aws_raise_error(AWS_ERROR_INVALID_ARGUMENT);
     }
     if ((size_t)offset + length > blob.len) {
@@ -90,7 +120,7 @@ static int s_parse_one_parameter(
     size_t offset) {
 
     uint8_t opcode;
-    if (!aws_byte_cursor_read_u8(cursor, &opcode)) {
+    if (!s_read_u8(cursor, &opcode)) {
         return AWS_OP_ERR;
     }
 
@@ -113,7 +143,7 @@ static int s_parse_one_parameter(
     }
 
     uint8_t has_default;
-    if (!aws_byte_cursor_read_u8(cursor, &has_default)) {
+    if (!s_read_u8(cursor, &has_default)) {
         return AWS_OP_ERR;
     }
     param->has_default_value = (has_default != 0);
@@ -129,7 +159,7 @@ static int s_parse_one_parameter(
             param->default_value.is_ref = true;
         } else {
             uint8_t bool_val;
-            if (!aws_byte_cursor_read_u8(cursor, &bool_val)) {
+            if (!s_read_u8(cursor, &bool_val)) {
                 return AWS_OP_ERR;
             }
             param->default_value.type = AWS_ENDPOINTS_VALUE_BOOLEAN;
@@ -138,13 +168,13 @@ static int s_parse_one_parameter(
     }
 
     uint8_t is_required;
-    if (!aws_byte_cursor_read_u8(cursor, &is_required)) {
+    if (!s_read_u8(cursor, &is_required)) {
         return AWS_OP_ERR;
     }
     param->is_required = (is_required != 0);
 
     uint8_t has_builtin;
-    if (!aws_byte_cursor_read_u8(cursor, &has_builtin)) {
+    if (!s_read_u8(cursor, &has_builtin)) {
         return AWS_OP_ERR;
     }
     if (has_builtin) {
@@ -173,7 +203,12 @@ static int s_load_parameters(
     struct aws_array_list *out_parameters = &engine->parameters;
 
     uint16_t count;
-    if (!aws_byte_cursor_read_le16(cursor, &count)) {
+    if (!s_read_le16(cursor, &count)) {
+        return aws_raise_error(AWS_ERROR_INVALID_ARGUMENT);
+    }
+
+    if (count == 0) {
+        AWS_LOGF_ERROR(AWS_LS_SDKUTILS_ENDPOINTS_PARSING, "Bytecode must have at least one parameter.");
         return aws_raise_error(AWS_ERROR_INVALID_ARGUMENT);
     }
 
@@ -204,14 +239,31 @@ static int s_decode_value(
     struct aws_byte_cursor blob,
     struct aws_endpoints_expr *out_expr);
 
+/* Every expr must be acquired through this function, since expr array is not initialized when engine is created. */
+static struct aws_endpoints_expr *s_next_expr(struct aws_endpoints_bdd_engine *engine, uint16_t *out_ref) {
+    if (engine->expr_len >= AWS_BDD_MAX_EXPRS) {
+        AWS_LOGF_ERROR(
+            AWS_LS_SDKUTILS_ENDPOINTS_PARSING, "Too many expressions in ruleset. Increase AWS_BDD_MAX_EXPRS.");
+        aws_raise_error(AWS_ERROR_SDKUTILS_ENDPOINTS_UNSUPPORTED_RULESET);
+        return NULL;
+    }
+
+    struct aws_endpoints_expr *expr = &engine->expr_ptr[engine->expr_len];
+    AWS_ZERO_STRUCT(*expr);
+    *out_ref = engine->expr_len++;
+    return expr;
+}
+
 static int s_decode_value_to_ref(
     struct aws_endpoints_bdd_engine *engine,
     struct aws_byte_cursor *cursor,
     struct aws_byte_cursor blob,
     uint16_t *out_ref) {
 
-    struct aws_endpoints_expr *expr = &engine->expr_ptr[engine->expr_len];
-    *out_ref = engine->expr_len++;
+    struct aws_endpoints_expr *expr = s_next_expr(engine, out_ref);
+    if (expr == NULL) {
+        return AWS_OP_ERR;
+    }
 
     if (s_decode_value(engine, cursor, blob, expr)) {
         return AWS_OP_ERR;
@@ -220,14 +272,49 @@ static int s_decode_value_to_ref(
     return AWS_OP_SUCCESS;
 }
 
-/* todo: this can be moved into compiler */
-static bool s_is_template_string(struct aws_byte_cursor cur) {
-    for (size_t i = 0; i < cur.len; ++i) {
-        if (cur.ptr[i] == '{') {
-            return true;
+static int s_decode_function(
+    struct aws_endpoints_bdd_engine *engine,
+    struct aws_byte_cursor *cursor,
+    struct aws_byte_cursor blob,
+    struct aws_endpoints_expr *out_expr) {
+
+    uint8_t fn_type;
+    uint16_t argc;
+    if (!s_read_u8(cursor, &fn_type) || !s_read_le16(cursor, &argc)) {
+        return aws_raise_error(AWS_ERROR_INVALID_ARGUMENT);
+    }
+
+    /* fn is used to index into function table during resolution */
+    if (fn_type >= AWS_ENDPOINTS_FN_LAST) {
+        AWS_LOGF_ERROR(AWS_LS_SDKUTILS_ENDPOINTS_PARSING, "Unknown function: %d", (int)fn_type);
+        return aws_raise_error(AWS_ERROR_SDKUTILS_ENDPOINTS_UNSUPPORTED_RULESET);
+    }
+
+    if (argc > AWS_ENDPOINTS_MAX_ELEMENTS_ARGV) {
+        AWS_LOGF_ERROR(
+            AWS_LS_SDKUTILS_ENDPOINTS_PARSING,
+            "Too many function arguments: %d. Increase AWS_ENDPOINTS_MAX_ELEMENTS_ARGV.",
+            (int)argc);
+        return aws_raise_error(AWS_ERROR_SDKUTILS_ENDPOINTS_UNSUPPORTED_RULESET);
+    }
+
+    out_expr->type = AWS_ENDPOINTS_EXPR_FUNCTION;
+    out_expr->e.function.allocator = engine->allocator;
+    out_expr->e.function.fn = fn_type;
+    out_expr->e.function.args.argc = argc;
+
+    for (uint16_t i = 0; i < argc; ++i) {
+        if (s_decode_value_to_ref(engine, cursor, blob, &out_expr->e.function.args.argv[i])) {
+            return AWS_OP_ERR;
         }
     }
-    return false;
+
+    return AWS_OP_SUCCESS;
+}
+
+/* todo: this can be moved into compiler */
+static bool s_is_template_string(struct aws_byte_cursor cur) {
+    return cur.len > 0 && memchr(cur.ptr, '{', cur.len) != NULL;
 }
 
 static int s_decode_value(
@@ -237,7 +324,7 @@ static int s_decode_value(
     struct aws_endpoints_expr *out_expr) {
 
     uint8_t tag;
-    if (!aws_byte_cursor_read_u8(cursor, &tag)) {
+    if (!s_read_u8(cursor, &tag)) {
         return aws_raise_error(AWS_ERROR_INVALID_ARGUMENT);
     }
 
@@ -260,7 +347,7 @@ static int s_decode_value(
 
         case 2: { /* Boolean */
             uint8_t bool_val;
-            if (!aws_byte_cursor_read_u8(cursor, &bool_val)) {
+            if (!s_read_u8(cursor, &bool_val)) {
                 return AWS_OP_ERR;
             }
             out_expr->type = AWS_ENDPOINTS_EXPR_BOOLEAN;
@@ -307,30 +394,24 @@ static int s_decode_value(
         }
 
         case 5: { /* Function */
-            uint8_t fn_type;
-            if (!aws_byte_cursor_read_u8(cursor, &fn_type)) {
+            if (s_decode_function(engine, cursor, blob, out_expr)) {
                 return AWS_OP_ERR;
-            }
-
-            if (!aws_byte_cursor_read_le16(cursor, &out_expr->e.function.args.argc)) {
-                return AWS_OP_ERR;
-            }
-
-            out_expr->type = AWS_ENDPOINTS_EXPR_FUNCTION;
-            out_expr->e.function.fn = fn_type;
-
-            for (uint16_t i = 0; i < out_expr->e.function.args.argc; ++i) {
-                if (s_decode_value_to_ref(engine, cursor, blob, &out_expr->e.function.args.argv[i])) {
-                    return AWS_OP_ERR;
-                }
             }
             break;
         }
 
         case 6: { /* Array */
             uint16_t length;
-            if (!aws_byte_cursor_read_le16(cursor, &length)) {
+            if (!s_read_le16(cursor, &length)) {
                 return AWS_OP_ERR;
+            }
+
+            if (length > AWS_ENDPOINTS_MAX_ELEMENTS_EXPR_ARRAY) {
+                AWS_LOGF_ERROR(
+                    AWS_LS_SDKUTILS_ENDPOINTS_PARSING,
+                    "Too many elements in array: %d. Increase AWS_ENDPOINTS_MAX_ELEMENTS_EXPR_ARRAY.",
+                    (int)length);
+                return aws_raise_error(AWS_ERROR_SDKUTILS_ENDPOINTS_UNSUPPORTED_RULESET);
             }
 
             out_expr->type = AWS_ENDPOINTS_EXPR_ARRAY;
@@ -346,7 +427,7 @@ static int s_decode_value(
 
         case 7: { /* Object */
             uint16_t length;
-            if (!aws_byte_cursor_read_le16(cursor, &length)) {
+            if (!s_read_le16(cursor, &length)) {
                 return AWS_OP_ERR;
             }
 
@@ -388,33 +469,21 @@ static int s_parse_one_condition(
     struct aws_endpoints_condition *cond) {
 
     uint8_t opcode;
-    if (!aws_byte_cursor_read_u8(cursor, &opcode) || opcode != BDD_OP_CONDITION) {
+    if (!s_read_u8(cursor, &opcode) || opcode != BDD_OP_CONDITION) {
         return AWS_OP_ERR;
     }
 
-    struct aws_endpoints_expr *expr = &engine->expr_ptr[engine->expr_len];
-    expr->type = AWS_ENDPOINTS_EXPR_FUNCTION;
-    expr->e.function.allocator = engine->allocator;
-    uint8_t fn_type;
-    if (!aws_byte_cursor_read_u8(cursor, &fn_type)) {
-        return AWS_OP_ERR;
-    }
-    expr->e.function.fn = fn_type;
-
-    if (!aws_byte_cursor_read_le16(cursor, &expr->e.function.args.argc)) {
+    struct aws_endpoints_expr *expr = s_next_expr(engine, &cond->expr_ref);
+    if (expr == NULL) {
         return AWS_OP_ERR;
     }
 
-    cond->expr_ref = engine->expr_len++;
-
-    for (uint16_t i = 0; i < expr->e.function.args.argc; ++i) {
-        if (s_decode_value_to_ref(engine, cursor, blob, &expr->e.function.args.argv[i])) {
-            goto on_error;
-        }
+    if (s_decode_function(engine, cursor, blob, expr)) {
+        goto on_error;
     }
 
     uint8_t has_assign;
-    if (!aws_byte_cursor_read_u8(cursor, &has_assign)) {
+    if (!s_read_u8(cursor, &has_assign)) {
         goto on_error;
     }
 
@@ -449,7 +518,12 @@ static int s_load_conditions(
     struct aws_endpoints_condition **out_conditions_array_ptr) {
 
     uint16_t count;
-    if (!aws_byte_cursor_read_le16(cursor, &count)) {
+    if (!s_read_le16(cursor, &count)) {
+        return aws_raise_error(AWS_ERROR_INVALID_ARGUMENT);
+    }
+
+    if (count == 0) {
+        AWS_LOGF_ERROR(AWS_LS_SDKUTILS_ENDPOINTS_PARSING, "Bytecode must have at least one condition.");
         return aws_raise_error(AWS_ERROR_INVALID_ARGUMENT);
     }
 
@@ -489,7 +563,7 @@ static int s_load_results(
     struct aws_array_list *out_results) {
 
     uint16_t count;
-    if (!aws_byte_cursor_read_le16(cursor, &count)) {
+    if (!s_read_le16(cursor, &count)) {
         return aws_raise_error(AWS_ERROR_INVALID_ARGUMENT);
     }
 
@@ -499,14 +573,16 @@ static int s_load_results(
     }
 
     /* Insert NoMatchRule as results[0] */
-    struct aws_endpoints_expr *expr = &engine->expr_ptr[engine->expr_len];
-    expr->type = AWS_ENDPOINTS_EXPR_STRING;
-    expr->e.string = aws_byte_cursor_from_c_str("No matching rule");
-
     struct aws_endpoints_bdd_result no_match;
     AWS_ZERO_STRUCT(no_match);
     no_match.type = AWS_ENDPOINTS_RESOLVED_ERROR;
-    no_match.data.error.error_expr_ref = engine->expr_len++;
+
+    struct aws_endpoints_expr *expr = s_next_expr(engine, &no_match.data.error.error_expr_ref);
+    if (expr == NULL) {
+        goto error;
+    }
+    expr->type = AWS_ENDPOINTS_EXPR_STRING;
+    expr->e.string = aws_byte_cursor_from_c_str("No matching rule");
 
     if (aws_array_list_push_back(out_results, &no_match)) {
         goto error;
@@ -514,7 +590,7 @@ static int s_load_results(
 
     for (uint16_t i = 0; i < count; ++i) {
         uint8_t opcode;
-        if (!aws_byte_cursor_read_u8(cursor, &opcode)) {
+        if (!s_read_u8(cursor, &opcode)) {
             goto error;
         }
 
@@ -536,18 +612,21 @@ static int s_load_results(
             result.data.endpoint.properties = aws_byte_buf_from_array(props.ptr, props.len);
 
             uint16_t headers_count;
-            if (!aws_byte_cursor_read_le16(cursor, &headers_count)) {
+            if (!s_read_le16(cursor, &headers_count)) {
                 goto error;
             }
 
-            aws_hash_table_init(
-                &result.data.endpoint.headers,
-                engine->allocator,
-                headers_count,
-                aws_hash_string,
-                aws_hash_callback_string_eq,
-                aws_hash_callback_string_destroy,
-                s_callback_headers_destroy);
+            /* Most endpoints have no headers. Leave the table zeroed in that case to avoid an allocation per result. */
+            if (headers_count > 0) {
+                aws_hash_table_init(
+                    &result.data.endpoint.headers,
+                    engine->allocator,
+                    headers_count,
+                    aws_hash_string,
+                    aws_hash_callback_string_eq,
+                    aws_hash_callback_string_destroy,
+                    s_callback_headers_destroy);
+            }
 
             for (uint16_t header_i = 0; header_i < headers_count; ++header_i) {
                 struct aws_byte_cursor header_name;
@@ -557,7 +636,7 @@ static int s_load_results(
                 }
 
                 uint16_t value_count;
-                if (!aws_byte_cursor_read_le16(cursor, &value_count)) {
+                if (!s_read_le16(cursor, &value_count)) {
                     aws_hash_table_clean_up(&result.data.endpoint.headers);
                     goto error;
                 }
@@ -619,8 +698,13 @@ static int s_load_nodes(
         return aws_raise_error(AWS_ERROR_INVALID_ARGUMENT);
     }
 
+    if (node_count == 0) {
+        AWS_LOGF_ERROR(AWS_LS_SDKUTILS_ENDPOINTS_PARSING, "Bytecode must have at least one node.");
+        return aws_raise_error(AWS_ERROR_INVALID_ARGUMENT);
+    }
+
     uint16_t data_length;
-    if (!aws_byte_cursor_read_le16(cursor, &data_length)) {
+    if (!s_read_le16(cursor, &data_length)) {
         return aws_raise_error(AWS_ERROR_INVALID_ARGUMENT);
     }
 
@@ -629,16 +713,17 @@ static int s_load_nodes(
     }
 
     uint8_t padding = 0;
-    if (!aws_byte_cursor_read_u8(cursor, &padding)) {
+    if (!s_read_u8(cursor, &padding)) {
         return AWS_OP_ERR;
     }
     aws_byte_cursor_advance(cursor, padding);
 
     struct aws_byte_cursor data = aws_byte_cursor_advance(cursor, data_length);
 
-    size_t expected_size = node_count * 12; /* 3 int32s per node */
+    /* 3 int32s per node. 64 bit math, since count comes from bytecode and can overflow 32 bits when multiplied. */
+    uint64_t expected_size = (uint64_t)node_count * 12;
     if (data.len != expected_size) {
-        return AWS_OP_ERR;
+        return aws_raise_error(AWS_ERROR_INVALID_ARGUMENT);
     }
 
     /* Nodes can be used in place (zero-copy) only for aligned data on a little-endian host.
@@ -674,10 +759,13 @@ struct aws_endpoints_bdd_engine *aws_endpoints_bdd_engine_new_from_bytecode(
 
     AWS_PRECONDITION(allocator);
 
-    struct aws_endpoints_bdd_engine *engine = aws_mem_calloc(allocator, 1, sizeof(struct aws_endpoints_bdd_engine));
+    struct aws_endpoints_bdd_engine *engine = aws_mem_acquire(allocator, sizeof(struct aws_endpoints_bdd_engine));
     if (!engine) {
         return NULL;
     }
+
+    /* Expr array makes up almost all of the engine and is mostly unused, so exprs are zeroed as they are loaded. */
+    memset(engine, 0, offsetof(struct aws_endpoints_bdd_engine, expr_ptr));
 
     engine->allocator = allocator;
     aws_ref_count_init(&engine->ref_count, engine, s_endpoints_bdd_engine_destroy);
