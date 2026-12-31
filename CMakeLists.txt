@@ -105,6 +105,11 @@ install(FILES ${EXPORT_MODULES}
         DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/${PROJECT_NAME}/modules"
         COMPONENT Development)
 
+option(AWS_SDKUTILS_BUILD_BENCHMARKS "Build aws-c-sdkutils benchmarks" OFF)
+if (AWS_SDKUTILS_BUILD_BENCHMARKS)
+    add_subdirectory(bin/benchmark/bdd)
+endif()
+
 if (NOT CMAKE_CROSSCOMPILING)
     include(CTest)
     if (BUILD_TESTING)

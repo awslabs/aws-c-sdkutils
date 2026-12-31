@@ -9,7 +9,7 @@ from tempfile import NamedTemporaryFile
 CLANG_FORMAT_VERSION = '18.1.6'
 
 INCLUDE_REGEX = re.compile(
-    r'^(include|source|tests|verification)/.*\.(c|h|inl)$')
+    r'^(bin|include|source|tests|verification)/.*\.(c|h|inl)$')
 EXCLUDE_REGEX = re.compile(r'^$')
 
 arg_parser = argparse.ArgumentParser(description="Check with clang-format")
