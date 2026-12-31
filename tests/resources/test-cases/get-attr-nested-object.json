@@ -1,0 +1,37 @@
+{
+  "version": "1.0",
+  "testCases": [
+    {
+      "documentation": "nested object is usable from variable, template and temporary",
+      "params": {
+        "Bucket": "arn:aws:s3:us-east-2:012345678:outpost:op-1234",
+        "Region": "us-east-2"
+      },
+      "expect": {
+        "endpoint": {
+          "url": "https://op-1234-012345678.outpost.amazonaws.com"
+        }
+      }
+    },
+    {
+      "documentation": "nested object with different value",
+      "params": {
+        "Bucket": "arn:aws:s3:us-east-2:012345678:accesspoint:ap",
+        "Region": "us-east-2"
+      },
+      "expect": {
+        "error": "Unexpected resource type accesspoint"
+      }
+    },
+    {
+      "documentation": "not an arn",
+      "params": {
+        "Bucket": "bucket",
+        "Region": "us-east-2"
+      },
+      "expect": {
+        "error": "Not an ARN"
+      }
+    }
+  ]
+}

@@ -325,26 +325,33 @@ on_error:
     return aws_raise_error(AWS_ERROR_SDKUTILS_ENDPOINTS_RESOLVE_FAILED);
 }
 
+/* Json lookup needs a null terminated key. Keys are short in practice, so avoid allocating a string for them. */
+static const struct aws_json_value *s_get_from_json_object(
+    const struct aws_json_value *object,
+    struct aws_byte_cursor key) {
+
+    char key_c_str[64];
+    if (key.len >= sizeof(key_c_str)) {
+        return aws_json_value_get_from_object(object, key);
+    }
+
+    memcpy(key_c_str, key.ptr, key.len);
+    key_c_str[key.len] = '\0';
+    return aws_json_value_get_from_object_c_str(object, key_c_str);
+}
+
 int aws_path_through_json(
     struct aws_allocator *allocator,
     const struct aws_json_value *root,
     struct aws_byte_cursor path,
     const struct aws_json_value **out_value) {
 
-    struct aws_array_list path_segments;
-    if (aws_array_list_init_dynamic(&path_segments, allocator, 10, sizeof(struct aws_byte_cursor)) ||
-        aws_byte_cursor_split_on_char(&path, '.', &path_segments)) {
-        goto on_error;
-    }
+    (void)allocator;
 
     *out_value = root;
-    for (size_t idx = 0; idx < aws_array_list_length(&path_segments); ++idx) {
-        struct aws_byte_cursor path_el_cur;
-        if (aws_array_list_get_at(&path_segments, &path_el_cur, idx)) {
-            AWS_LOGF_ERROR(AWS_LS_SDKUTILS_ENDPOINTS_RESOLVE, "Failed to get path element");
-            goto on_error;
-        }
-
+    struct aws_byte_cursor segment = {0};
+    while (aws_byte_cursor_next_split(&path, '.', &segment)) {
+        struct aws_byte_cursor path_el_cur = segment;
         struct aws_byte_cursor element_cur = {0};
         aws_byte_cursor_next_split(&path_el_cur, '[', &element_cur);
 
@@ -353,7 +360,7 @@ int aws_path_through_json(
                          aws_byte_cursor_next_split(&path_el_cur, ']', &index_cur);
 
         if (element_cur.len > 0) {
-            *out_value = aws_json_value_get_from_object(*out_value, element_cur);
+            *out_value = s_get_from_json_object(*out_value, element_cur);
             if (NULL == *out_value) {
                 AWS_LOGF_ERROR(
                     AWS_LS_SDKUTILS_ENDPOINTS_RESOLVE, "Invalid path. " PRInSTR ".", AWS_BYTE_CURSOR_PRI(element_cur));
@@ -384,17 +391,14 @@ int aws_path_through_json(
             *out_value = aws_json_get_array_element(*out_value, (size_t)index);
             if (NULL == *out_value) {
                 aws_reset_error();
-                goto on_success;
+                return AWS_OP_SUCCESS;
             }
         }
     }
 
-on_success:
-    aws_array_list_clean_up(&path_segments);
     return AWS_OP_SUCCESS;
 
 on_error:
-    aws_array_list_clean_up(&path_segments);
     *out_value = NULL;
     return aws_raise_error(AWS_ERROR_SDKUTILS_ENDPOINTS_RESOLVE_FAILED);
 }

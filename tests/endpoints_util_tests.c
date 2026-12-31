@@ -4,6 +4,7 @@
  */
 
 #include <aws/common/byte_buf.h>
+#include <aws/common/json.h>
 #include <aws/common/string.h>
 #include <aws/sdkutils/private/endpoints_util.h>
 #include <aws/testing/aws_test_harness.h>
@@ -79,6 +80,51 @@ static int s_test_byte_buf_init_from_resolved_templated_string(struct aws_alloca
         allocator, &buf, aws_byte_cursor_from_c_str("{ \"a\": \"a \\\" {b} \\\" a\" }"), s_resolve_cb, NULL, true));
     ASSERT_CURSOR_VALUE_CSTRING_EQUALS(aws_byte_cursor_from_buf(&buf), "{ \"a\": \"a \\\" test \\\" a\" }");
     aws_byte_buf_clean_up(&buf);
+
+    return AWS_OP_SUCCESS;
+}
+
+AWS_TEST_CASE(endpoints_path_through_json, s_test_endpoints_path_through_json)
+static int s_test_endpoints_path_through_json(struct aws_allocator *allocator, void *ctx) {
+    (void)ctx;
+    aws_sdkutils_library_init(allocator);
+
+/* longer than the on-stack key buffer */
+#define LONG_KEY "k123456789012345678901234567890123456789012345678901234567890123456789"
+
+    struct aws_json_value *root = aws_json_value_new_from_string(
+        allocator,
+        aws_byte_cursor_from_c_str("{\"a\":{\"b\":\"nested\",\"arr\":[\"first\",\"last\"]},\"" LONG_KEY
+                                   "\":\"long\"}"));
+    ASSERT_NOT_NULL(root);
+
+    const struct {
+        const char *path;
+        const char *expected;
+    } found[] = {
+        {"a.b", "nested"},
+        {"a.arr[0]", "first"},
+        {"a.arr[-1]", "last"},
+        {LONG_KEY, "long"},
+    };
+
+    const struct aws_json_value *result = NULL;
+    for (size_t i = 0; i < AWS_ARRAY_SIZE(found); ++i) {
+        ASSERT_SUCCESS(aws_path_through_json(allocator, root, aws_byte_cursor_from_c_str(found[i].path), &result));
+        struct aws_byte_cursor value;
+        ASSERT_SUCCESS(aws_json_value_get_string(result, &value));
+        ASSERT_CURSOR_VALUE_CSTRING_EQUALS(value, found[i].expected);
+    }
+
+    /* index past the end is not an error */
+    ASSERT_SUCCESS(aws_path_through_json(allocator, root, aws_byte_cursor_from_c_str("a.arr[5]"), &result));
+    ASSERT_NULL(result);
+
+    ASSERT_FAILS(aws_path_through_json(allocator, root, aws_byte_cursor_from_c_str("a.missing"), &result));
+    ASSERT_NULL(result);
+
+    aws_json_value_destroy(root);
+    aws_sdkutils_library_clean_up();
 
     return AWS_OP_SUCCESS;
 }

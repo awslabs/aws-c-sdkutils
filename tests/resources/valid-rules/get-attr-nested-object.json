@@ -1,0 +1,101 @@
+{
+  "version": "1.0",
+  "parameters": {
+    "Bucket": {
+      "type": "string",
+      "required": true,
+      "documentation": "arn"
+    },
+    "Region": {
+      "type": "string",
+      "builtIn": "AWS::Region",
+      "required": true,
+      "documentation": "region"
+    }
+  },
+  "rules": [
+    {
+      "documentation": "pathing through object that was itself returned by getAttr",
+      "type": "tree",
+      "conditions": [
+        {
+          "fn": "aws.parseArn",
+          "argv": [
+            {
+              "ref": "Bucket"
+            }
+          ],
+          "assign": "arn"
+        },
+        {
+          "fn": "getAttr",
+          "argv": [
+            {
+              "ref": "arn"
+            },
+            "resourceId"
+          ],
+          "assign": "resourceId"
+        },
+        {
+          "fn": "aws.partition",
+          "argv": [
+            {
+              "ref": "Region"
+            }
+          ],
+          "assign": "partition"
+        }
+      ],
+      "rules": [
+        {
+          "documentation": "nested getAttr on temporary",
+          "conditions": [
+            {
+              "fn": "stringEquals",
+              "argv": [
+                {
+                  "fn": "getAttr",
+                  "argv": [
+                    {
+                      "fn": "getAttr",
+                      "argv": [
+                        {
+                          "fn": "aws.parseArn",
+                          "argv": [
+                            {
+                              "ref": "Bucket"
+                            }
+                          ]
+                        },
+                        "resourceId"
+                      ]
+                    },
+                    "[0]"
+                  ]
+                },
+                "outpost"
+              ]
+            }
+          ],
+          "type": "endpoint",
+          "endpoint": {
+            "url": "https://{resourceId#[1]}-{arn#accountId}.{resourceId#[0]}.{partition#dnsSuffix}"
+          }
+        },
+        {
+          "documentation": "fallback",
+          "conditions": [],
+          "type": "error",
+          "error": "Unexpected resource type {resourceId#[0]}"
+        }
+      ]
+    },
+    {
+      "documentation": "not an arn",
+      "conditions": [],
+      "type": "error",
+      "error": "Not an ARN"
+    }
+  ]
+}

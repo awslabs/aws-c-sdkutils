@@ -296,8 +296,8 @@ static int s_resolve_fn_split(
     aws_array_list_init_dynamic(&out_value->v.array, allocator, 10, sizeof(struct aws_endpoints_value));
 
     size_t limit = (size_t)limit_value.v.number;
-    struct aws_byte_cursor input = input_value.v.owning_cursor_object.cur;
-    struct aws_byte_cursor delim = delim_value.v.owning_cursor_object.cur;
+    struct aws_byte_cursor input = input_value.v.owning_cursor_string.cur;
+    struct aws_byte_cursor delim = delim_value.v.owning_cursor_string.cur;
     struct aws_byte_cursor substr = {0};
     bool has_leftover_str = true;
 
@@ -311,7 +311,7 @@ static int s_resolve_fn_split(
             struct aws_endpoints_value val = {
                 .is_ref = false,
                 .type = AWS_ENDPOINTS_VALUE_STRING,
-                .v.owning_cursor_object = aws_endpoints_owning_cursor_from_cursor(allocator, substr)};
+                .v.owning_cursor_string = aws_endpoints_owning_cursor_from_cursor(allocator, substr)};
 
             aws_array_list_push_back(&out_value->v.array, &val);
         } else {
@@ -326,7 +326,7 @@ static int s_resolve_fn_split(
             struct aws_endpoints_value val = {
                 .is_ref = false,
                 .type = AWS_ENDPOINTS_VALUE_STRING,
-                .v.owning_cursor_object = aws_endpoints_owning_cursor_from_cursor(allocator, input)};
+                .v.owning_cursor_string = aws_endpoints_owning_cursor_from_cursor(allocator, input)};
 
             aws_array_list_push_back(&out_value->v.array, &val);
         }
@@ -463,8 +463,7 @@ static int s_resolve_fn_parse_url(
         goto on_done;
     }
 
-    if (aws_json_value_add_to_object(
-            root, aws_byte_cursor_from_c_str("scheme"), aws_json_value_new_string(allocator, *scheme))) {
+    if (aws_json_value_add_to_object_c_str(root, "scheme", aws_json_value_new_string(allocator, *scheme))) {
         AWS_LOGF_ERROR(AWS_LS_SDKUTILS_ENDPOINTS_RESOLVE, "Failed to add scheme to object.");
         result = aws_raise_error(AWS_ERROR_SDKUTILS_ENDPOINTS_RESOLVE_FAILED);
         goto on_done;
@@ -478,27 +477,24 @@ static int s_resolve_fn_parse_url(
         goto on_done;
     }
 
-    if (aws_json_value_add_to_object(
-            root, aws_byte_cursor_from_c_str("authority"), aws_json_value_new_string(allocator, *authority))) {
+    if (aws_json_value_add_to_object_c_str(root, "authority", aws_json_value_new_string(allocator, *authority))) {
         AWS_LOGF_ERROR(AWS_LS_SDKUTILS_ENDPOINTS_RESOLVE, "Failed to add authority to object.");
         goto on_done;
     }
 
     const struct aws_byte_cursor *path = aws_uri_path(&uri);
 
-    if (aws_json_value_add_to_object(
-            root, aws_byte_cursor_from_c_str("path"), aws_json_value_new_string(allocator, *path))) {
+    if (aws_json_value_add_to_object_c_str(root, "path", aws_json_value_new_string(allocator, *path))) {
         AWS_LOGF_ERROR(AWS_LS_SDKUTILS_ENDPOINTS_RESOLVE, "Failed to add path to object.");
         result = aws_raise_error(AWS_ERROR_SDKUTILS_ENDPOINTS_RESOLVE_FAILED);
         goto on_done;
     }
 
-    struct aws_byte_cursor normalized_path_cur = AWS_BYTE_CUR_INIT_FROM_STRING_LITERAL("normalizedPath");
     struct aws_byte_buf normalized_path_buf;
     if (aws_byte_buf_init_from_normalized_uri_path(allocator, *path, &normalized_path_buf) ||
-        aws_json_value_add_to_object(
+        aws_json_value_add_to_object_c_str(
             root,
-            normalized_path_cur,
+            "normalizedPath",
             aws_json_value_new_string(allocator, aws_byte_cursor_from_buf(&normalized_path_buf)))) {
         AWS_LOGF_ERROR(AWS_LS_SDKUTILS_ENDPOINTS_RESOLVE, "Failed to normalize path.");
         aws_byte_buf_clean_up(&normalized_path_buf);
@@ -510,32 +506,15 @@ static int s_resolve_fn_parse_url(
 
     const struct aws_byte_cursor *host_name = aws_uri_host_name(&uri);
     bool is_ip = s_is_uri_ip(*host_name, true);
-    if (aws_json_value_add_to_object(
-            root, aws_byte_cursor_from_c_str("isIp"), aws_json_value_new_boolean(allocator, is_ip))) {
+    if (aws_json_value_add_to_object_c_str(root, "isIp", aws_json_value_new_boolean(allocator, is_ip))) {
         AWS_LOGF_ERROR(AWS_LS_SDKUTILS_ENDPOINTS_RESOLVE, "Failed to add isIp to object.");
         result = aws_raise_error(AWS_ERROR_SDKUTILS_ENDPOINTS_RESOLVE_FAILED);
         goto on_done;
     }
 
-    struct aws_byte_buf buf;
-    if (aws_byte_buf_init(&buf, allocator, 0)) {
-        AWS_LOGF_ERROR(AWS_LS_SDKUTILS_ENDPOINTS_RESOLVE, "Failed init buffer for parseUrl return.");
-        result = aws_raise_error(AWS_ERROR_SDKUTILS_ENDPOINTS_RESOLVE_FAILED);
-        goto on_done;
-    }
-
-    if (aws_byte_buf_append_json_string(root, &buf)) {
-        AWS_LOGF_ERROR(AWS_LS_SDKUTILS_ENDPOINTS_RESOLVE, "Failed to create JSON object.");
-        aws_byte_buf_clean_up(&buf);
-        result = aws_raise_error(AWS_ERROR_SDKUTILS_ENDPOINTS_RESOLVE_FAILED);
-        goto on_done;
-    }
-
     out_value->type = AWS_ENDPOINTS_VALUE_OBJECT;
-    out_value->v.owning_cursor_object =
-        aws_endpoints_owning_cursor_from_string(aws_string_new_from_buf(allocator, &buf));
-
-    aws_byte_buf_clean_up(&buf);
+    out_value->v.object = root;
+    root = NULL; /* ownership transferred to out_value */
 
 on_done:
     aws_uri_clean_up(&uri);
@@ -600,8 +579,8 @@ static int s_resolve_fn_aws_partition(
 
     if (element != NULL) {
         out_value->type = AWS_ENDPOINTS_VALUE_OBJECT;
-        out_value->v.owning_cursor_object =
-            aws_endpoints_owning_cursor_create(allocator, ((struct aws_partition_info *)element->value)->info);
+        out_value->v.object = ((struct aws_partition_info *)element->value)->info;
+        out_value->is_ref = true; /* owned by partitions config, which outlives resolution */
         goto on_done;
     }
 
@@ -630,8 +609,8 @@ static int s_resolve_fn_aws_partition(
     }
 
     out_value->type = AWS_ENDPOINTS_VALUE_OBJECT;
-    out_value->v.owning_cursor_object =
-        aws_endpoints_owning_cursor_create(allocator, ((struct aws_partition_info *)element->value)->info);
+    out_value->v.object = ((struct aws_partition_info *)element->value)->info;
+    out_value->is_ref = true; /* owned by partitions config, which outlives resolution */
 
 on_done:
     aws_endpoints_value_clean_up(&argv_region);
@@ -707,29 +686,19 @@ static int s_resolve_fn_aws_parse_arn(
         }
     }
 
-    if (aws_json_value_add_to_object(
-            object, aws_byte_cursor_from_c_str("partition"), aws_json_value_new_string(allocator, arn.partition)) ||
-        aws_json_value_add_to_object(
-            object, aws_byte_cursor_from_c_str("service"), aws_json_value_new_string(allocator, arn.service)) ||
-        aws_json_value_add_to_object(
-            object, aws_byte_cursor_from_c_str("region"), aws_json_value_new_string(allocator, arn.region)) ||
-        aws_json_value_add_to_object(
-            object, aws_byte_cursor_from_c_str("accountId"), aws_json_value_new_string(allocator, arn.account_id)) ||
-        aws_json_value_add_to_object(object, aws_byte_cursor_from_c_str("resourceId"), resource_id_node)) {
+    if (aws_json_value_add_to_object_c_str(object, "partition", aws_json_value_new_string(allocator, arn.partition)) ||
+        aws_json_value_add_to_object_c_str(object, "service", aws_json_value_new_string(allocator, arn.service)) ||
+        aws_json_value_add_to_object_c_str(object, "region", aws_json_value_new_string(allocator, arn.region)) ||
+        aws_json_value_add_to_object_c_str(object, "accountId", aws_json_value_new_string(allocator, arn.account_id)) ||
+        aws_json_value_add_to_object_c_str(object, "resourceId", resource_id_node)) {
         AWS_LOGF_ERROR(AWS_LS_SDKUTILS_ENDPOINTS_RESOLVE, "Failed to add elements to object for parseArn.");
         result = aws_raise_error(AWS_ERROR_SDKUTILS_ENDPOINTS_RESOLVE_FAILED);
         goto on_done;
     }
 
     out_value->type = AWS_ENDPOINTS_VALUE_OBJECT;
-    out_value->v.owning_cursor_object =
-        aws_endpoints_owning_cursor_from_string(aws_string_new_from_json(allocator, object));
-
-    if (out_value->v.owning_cursor_object.cur.len == 0) {
-        AWS_LOGF_ERROR(AWS_LS_SDKUTILS_ENDPOINTS_RESOLVE, "Failed to create string from json.");
-        result = aws_raise_error(AWS_ERROR_SDKUTILS_ENDPOINTS_RESOLVE_FAILED);
-        goto on_done;
-    }
+    out_value->v.object = object;
+    object = NULL; /* ownership transferred to out_value */
 
 on_done:
     aws_json_value_destroy(object);

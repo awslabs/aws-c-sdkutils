@@ -87,7 +87,6 @@ static int s_on_region_merge(
 struct partition_parse_wrapper {
     struct aws_partitions_config *partitions;
     struct aws_json_value *outputs_node;
-    struct aws_string *outputs_str;
 };
 
 static int s_on_region_element(
@@ -107,17 +106,16 @@ static int s_on_region_element(
 
     if (aws_json_const_iterate_object(value, s_on_region_merge, &merge)) {
         AWS_LOGF_ERROR(AWS_LS_SDKUTILS_PARTITIONS_PARSING, "Failed to parse partitions.");
+        aws_json_value_destroy(merge.merge_node);
         return aws_raise_error(AWS_ERROR_SDKUTILS_PARTITIONS_PARSE_FAILED);
     }
 
+    partition_info = aws_partition_info_new(wrapper->partitions->allocator, *key);
     if (merge.merge_node != NULL) {
-        partition_info = aws_partition_info_new(wrapper->partitions->allocator, *key);
-        partition_info->info = aws_string_new_from_json(wrapper->partitions->allocator, merge.merge_node);
-        aws_json_value_destroy(merge.merge_node);
+        partition_info->info = merge.merge_node;
+        partition_info->owns_info = true;
     } else {
-        partition_info = aws_partition_info_new(wrapper->partitions->allocator, *key);
-        partition_info->info = wrapper->outputs_str;
-        partition_info->is_copy = true;
+        partition_info->info = wrapper->outputs_node;
     }
 
     if (aws_hash_table_put(
@@ -161,7 +159,7 @@ static int s_on_partition_element(
         aws_json_value_get_from_object(partition_node, aws_byte_cursor_from_c_str("regionRegex"));
 
     struct aws_partition_info *partition_info = aws_partition_info_new(partitions->allocator, id_cur);
-    partition_info->info = aws_string_new_from_json(partitions->allocator, outputs_node);
+    partition_info->info = outputs_node;
 
     if (regex_node != NULL) {
         struct aws_byte_cursor regex_cur = {0};
@@ -176,11 +174,6 @@ static int s_on_partition_element(
         }
     }
 
-    if (partition_info->info == NULL) {
-        AWS_LOGF_ERROR(AWS_LS_SDKUTILS_PARTITIONS_PARSING, "Failed to parse partition info.");
-        goto on_partitions_new_error;
-    }
-
     if (aws_hash_table_put(&partitions->base_partitions, &partition_info->name, partition_info, NULL)) {
         AWS_LOGF_ERROR(AWS_LS_SDKUTILS_PARTITIONS_PARSING, "Failed to add partition info.");
         goto on_partitions_new_error;
@@ -188,7 +181,6 @@ static int s_on_partition_element(
 
     struct partition_parse_wrapper wrapper = {
         .outputs_node = outputs_node,
-        .outputs_str = partition_info->info,
         .partitions = partitions,
     };
 

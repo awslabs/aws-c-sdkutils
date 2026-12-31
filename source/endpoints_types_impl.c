@@ -59,8 +59,8 @@ void aws_partition_info_destroy(struct aws_partition_info *partition_info) {
         return;
     }
 
-    if (!partition_info->is_copy) {
-        aws_string_destroy(partition_info->info);
+    if (partition_info->owns_info) {
+        aws_json_value_destroy(partition_info->info);
     }
 
     aws_endpoints_regex_destroy(partition_info->region_regex);
@@ -189,29 +189,22 @@ void aws_endpoints_scope_value_destroy(struct aws_endpoints_scope_value *scope_v
     aws_mem_release(scope_value->allocator, scope_value);
 }
 
-void aws_endpoints_value_clean_up_cb(void *value);
+void aws_endpoints_value_release_owned(struct aws_endpoints_value *value) {
+    AWS_PRECONDITION(value);
 
-void aws_endpoints_value_clean_up(struct aws_endpoints_value *aws_endpoints_value) {
-    AWS_PRECONDITION(aws_endpoints_value);
-
-    if (aws_endpoints_value->is_ref) {
-        goto on_done;
+    switch (value->type) {
+        case AWS_ENDPOINTS_VALUE_STRING:
+            aws_string_destroy(value->v.owning_cursor_string.string);
+            break;
+        case AWS_ENDPOINTS_VALUE_OBJECT:
+            aws_json_value_destroy(value->v.object);
+            break;
+        case AWS_ENDPOINTS_VALUE_ARRAY:
+            aws_array_list_deep_clean_up(&value->v.array, s_endpoints_value_clean_up_cb);
+            break;
+        default:
+            break;
     }
-
-    if (aws_endpoints_value->type == AWS_ENDPOINTS_VALUE_STRING) {
-        aws_string_destroy(aws_endpoints_value->v.owning_cursor_string.string);
-    }
-
-    if (aws_endpoints_value->type == AWS_ENDPOINTS_VALUE_OBJECT) {
-        aws_string_destroy(aws_endpoints_value->v.owning_cursor_object.string);
-    }
-
-    if (aws_endpoints_value->type == AWS_ENDPOINTS_VALUE_ARRAY) {
-        aws_array_list_deep_clean_up(&aws_endpoints_value->v.array, s_endpoints_value_clean_up_cb);
-    }
-
-on_done:
-    AWS_ZERO_STRUCT(*aws_endpoints_value);
 }
 
 static void s_endpoints_value_clean_up_cb(void *value) {
@@ -293,7 +286,10 @@ static int s_resolve_templated_value_with_pathing(
     }
 
     if (scope_value->value.type == AWS_ENDPOINTS_VALUE_OBJECT) {
-        if (aws_endpoints_path_through_object(allocator, &scope_value->value, split, &resolved_value)) {
+        /* Variable stays in scope while template is being resolved, so result can point into it. */
+        struct aws_endpoints_value object_ref = scope_value->value;
+        object_ref.is_ref = true;
+        if (aws_endpoints_path_through_object(allocator, &object_ref, split, &resolved_value)) {
             AWS_LOGF_ERROR(AWS_LS_SDKUTILS_ENDPOINTS_RESOLVE, "Failed to path through object.");
             goto on_error;
         }
@@ -320,7 +316,7 @@ static int s_resolve_templated_value_with_pathing(
         *out_owning_cursor = aws_endpoints_owning_cursor_from_string(resolved_value.v.owning_cursor_string.string);
         resolved_value.v.owning_cursor_string.string = NULL;
     } else {
-        /* Unlikely to get here since current pathing always returns a new string. */
+        /* String is owned by the variable that was pathed through. */
         *out_owning_cursor = aws_endpoints_non_owning_cursor_create(resolved_value.v.owning_cursor_string.cur);
     }
 
@@ -489,17 +485,23 @@ int aws_endpoints_resolve_headers(
 
     struct aws_endpoints_value value;
     struct aws_array_list *resolved_headers = NULL;
+    /* bdd loader leaves the table zeroed if endpoint has no headers. out_headers must always be initialized. */
+    const bool has_headers = headers->p_impl != NULL;
 
     if (aws_hash_table_init(
             out_headers,
             allocator,
-            aws_hash_table_get_entry_count(headers),
+            has_headers ? aws_hash_table_get_entry_count(headers) : 0,
             aws_hash_string,
             aws_hash_callback_string_eq,
             aws_hash_callback_string_destroy,
             s_callback_headers_destroy)) {
         AWS_LOGF_ERROR(AWS_LS_SDKUTILS_ENDPOINTS_RESOLVE, "Failed to init table for resolved headers");
         goto on_error;
+    }
+
+    if (!has_headers) {
+        return AWS_OP_SUCCESS;
     }
 
     for (struct aws_hash_iter iter = aws_hash_iter_begin(headers); !aws_hash_iter_done(&iter);

@@ -367,15 +367,12 @@ int aws_endpoints_path_through_object(
     struct aws_byte_cursor path_cur,
     struct aws_endpoints_value *out_value) {
 
+    AWS_PRECONDITION(value->type == AWS_ENDPOINTS_VALUE_OBJECT);
+
     AWS_ZERO_STRUCT(*out_value);
-    struct aws_json_value *root_node = NULL;
 
-    struct aws_byte_cursor value_cur = value->type != AWS_ENDPOINTS_VALUE_STRING ? value->v.owning_cursor_string.cur
-                                                                                 : value->v.owning_cursor_object.cur;
-
-    root_node = aws_json_value_new_from_string(allocator, value_cur);
     const struct aws_json_value *result;
-    if (aws_path_through_json(allocator, root_node, path_cur, &result)) {
+    if (aws_path_through_json(allocator, value->v.object, path_cur, &result)) {
         AWS_LOGF_ERROR(AWS_LS_SDKUTILS_ENDPOINTS_RESOLVE, "Failed to path through json.");
         goto on_error;
     }
@@ -390,21 +387,22 @@ int aws_endpoints_path_through_object(
         }
 
         out_value->type = AWS_ENDPOINTS_VALUE_STRING;
-        out_value->v.owning_cursor_string = aws_endpoints_owning_cursor_from_cursor(allocator, final);
+        if (value->is_ref) {
+            /* Object is owned by a variable in scope or partitions config, both of which outlive the result. */
+            out_value->v.owning_cursor_string = aws_endpoints_non_owning_cursor_create(final);
+            out_value->is_ref = true;
+        } else {
+            /* Object is a temporary (ex. nested function call), that is cleaned up before the result is used. */
+            out_value->v.owning_cursor_string = aws_endpoints_owning_cursor_from_cursor(allocator, final);
+        }
     } else if (aws_json_value_is_array(result) || aws_json_value_is_object(result)) {
-        struct aws_byte_buf json_blob;
-        aws_byte_buf_init(&json_blob, allocator, 0);
-
-        if (aws_byte_buf_append_json_string(result, &json_blob)) {
-            aws_byte_buf_clean_up(&json_blob);
-            AWS_LOGF_ERROR(AWS_LS_SDKUTILS_ENDPOINTS_RESOLVE, "Failed to extract properties.");
+        /* Copy, because value might be a temporary that is cleaned up before the result is used. */
+        out_value->v.object = aws_json_value_duplicate(result);
+        if (out_value->v.object == NULL) {
+            AWS_LOGF_ERROR(AWS_LS_SDKUTILS_ENDPOINTS_RESOLVE, "Failed to copy nested object.");
             goto on_error;
         }
-
-        aws_byte_buf_clean_up(&json_blob);
         out_value->type = AWS_ENDPOINTS_VALUE_OBJECT;
-        out_value->v.owning_cursor_object =
-            aws_endpoints_owning_cursor_from_string(aws_string_new_from_buf(allocator, &json_blob));
     } else if (aws_json_value_is_boolean(result)) {
         if (aws_json_value_get_boolean(result, &out_value->v.boolean)) {
             AWS_LOGF_ERROR(AWS_LS_SDKUTILS_ENDPOINTS_RESOLVE, "Could not parse boolean from node.");
@@ -421,11 +419,9 @@ int aws_endpoints_path_through_object(
         out_value->type = AWS_ENDPOINTS_VALUE_NUMBER;
     }
 
-    aws_json_value_destroy(root_node);
     return AWS_OP_SUCCESS;
 
 on_error:
-    aws_json_value_destroy(root_node);
     return aws_raise_error(AWS_ERROR_SDKUTILS_ENDPOINTS_RESOLVE_FAILED);
 }
 
@@ -547,7 +543,7 @@ int aws_endpoints_request_context_add_string_array(
         struct aws_endpoints_value elem = {
             .is_ref = false,
             .type = AWS_ENDPOINTS_VALUE_STRING,
-            .v.owning_cursor_object = aws_endpoints_owning_cursor_from_cursor(allocator, values[i])};
+            .v.owning_cursor_string = aws_endpoints_owning_cursor_from_cursor(allocator, values[i])};
 
         aws_array_list_set_at(&val->value.v.array, &elem, i);
     }

@@ -439,6 +439,15 @@ static int s_test_endpoints_parse_arn(struct aws_allocator *allocator, void *ctx
     return AWS_OP_SUCCESS;
 }
 
+AWS_TEST_CASE(test_endpoints_get_attr_nested_object, s_test_endpoints_get_attr_nested_object)
+static int s_test_endpoints_get_attr_nested_object(struct aws_allocator *allocator, void *ctx) {
+    (void)ctx;
+
+    ASSERT_SUCCESS(eval_expected(allocator, aws_byte_cursor_from_c_str("get-attr-nested-object.json")));
+
+    return AWS_OP_SUCCESS;
+}
+
 AWS_TEST_CASE(test_endpoints_parse_url, s_test_endpoints_parse_url)
 static int s_test_endpoints_parse_url(struct aws_allocator *allocator, void *ctx) {
     (void)ctx;
