@@ -1,0 +1,5 @@
+{
+  "pr": 83,
+  "type": "change",
+  "summary": "Speed up BDD endpoint engine creation by about 2x and endpoint resolution by 1.5-3x. Also fixes `getAttr` resolving to an empty value for arrays and objects, and makes the BDD loader reject malformed bytecode instead of accessing memory out of bounds."
+}
